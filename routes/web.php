@@ -46,6 +46,7 @@ Route::delete('/users/{id}', [UsersController::class, 'destroy'])->name('users.d
     Route::get('requests', [RequestController::class, 'index'])->name('requests');
     Route::delete('requests/{id}', [RequestController::class, 'destroy'])->name('requests.destroy');
     Route::post('requests/{requestModel}/approve', [RequestController::class, 'handleDecision'])->name('requests.approve');
+    Route::post('requests/{requestModel}/resubmit', [RequestController::class, 'resubmit'])->name('requests.resubmit');
 
     // departments
     Route::get('departments', [DepartmentController::class, 'index'])->name('departments');

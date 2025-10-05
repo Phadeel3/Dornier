@@ -39,7 +39,6 @@ class RequestController extends Controller
                         });
                 });
             } else {
-
                 $query->where('user_id', $user->id);
             }
         } else {
@@ -62,7 +61,6 @@ class RequestController extends Controller
             'user.station',
             'requestable',
             'approvalSteps.approver',
-
         ])->findOrFail($id);
 
         return response()->json($requestDetail);
@@ -74,8 +72,8 @@ class RequestController extends Controller
             'status' => ['required', 'in:approved,rejected,review'],
             'remarks' => ['nullable', 'string', 'max:500'],
         ]);
-        DB::transaction(function () use ($requestModel, $validated) {
 
+        DB::transaction(function () use ($requestModel, $validated) {
             $currentStep = ApprovalStep::where('request_id', $requestModel->id)
                 ->where('status', 'pending')
                 ->orderBy('step_order')
@@ -84,6 +82,7 @@ class RequestController extends Controller
             if (! $currentStep) {
                 throw new \Exception('No pending approval step found.');
             }
+
             $currentStep->update([
                 'status' => $validated['status'],
                 'approved_by' => Auth::id(),
@@ -108,7 +107,7 @@ class RequestController extends Controller
                 }
 
             } elseif ($validated['status'] === 'review') {
-                // mark step as review
+                // Mark step as review
                 $currentStep->update([
                     'status' => 'review',
                     'approved_by' => Auth::id(),
@@ -116,7 +115,7 @@ class RequestController extends Controller
                     'remarks' => $validated['remarks'] ?? null,
                 ]);
 
-                // update request status
+                // Update request status to draft
                 $requestModel->update(['status' => 'draft']);
 
             } else { // rejected
@@ -129,10 +128,44 @@ class RequestController extends Controller
 
                 $requestModel->update(['status' => 'rejected']);
             }
-
         });
 
         return redirect()->back()->with('success', 'Approval step updated successfully.');
+    }
+
+    /**
+     * Resubmit a request that was sent for review.
+     * This resumes the workflow from the same step instead of restarting it.
+     */
+    public function resubmit(Request $request, ModelsRequest $requestModel)
+    {
+        // Only allow resubmission if request is in draft (reviewed)
+        if ($requestModel->status !== 'draft') {
+            abort(400, 'This request cannot be resubmitted.');
+        }
+
+        DB::transaction(function () use ($requestModel) {
+            // Find the most recent review step
+            $reviewStep = $requestModel->approvalSteps()
+                ->where('status', 'review')
+                ->orderByDesc('step_order')
+                ->first();
+
+            if ($reviewStep) {
+                // Reactivate this step
+                $reviewStep->update(['status' => 'pending']);
+
+                // Notify same approver again
+                if ($reviewStep->approver) {
+                    $reviewStep->approver->notify(new ApprovalStepAssigned($reviewStep));
+                }
+
+                // Update request status
+                $requestModel->update(['status' => 'pending approval']);
+            }
+        });
+
+        return redirect()->back()->with('success', 'Request resubmitted successfully.');
     }
 
     public function destroy($id)

@@ -6,7 +6,10 @@ use App\Models\Request as ModelsRequest;
 use App\Models\TravelRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use App\Events\RequestSubmitted;
+use App\Models\ApprovalStep;
+use App\Notifications\ApprovalStepAssigned;
 
 class TravelRequestsController extends Controller
 {
@@ -32,7 +35,7 @@ class TravelRequestsController extends Controller
             'priority' => 'required|in:High,Medium,Low',
         ]);
 
-        $travelRequest = TravelRequest::Create([
+        $travelRequest = TravelRequest::create([
             'destination' => $request->destination,
             'purpose' => $request->purpose,
             'departure_date' => $request->departure_date,
@@ -56,6 +59,9 @@ class TravelRequestsController extends Controller
         }
     }
 
+    /**
+     * Update an existing request (handles both edit and resubmission).
+     */
     public function update(Request $request, $id)
     {
         $request->validate([
@@ -74,44 +80,59 @@ class TravelRequestsController extends Controller
             'mode_of_transport.*' => 'string|in:Air,Road,Train',
         ]);
 
-        // dd($id);
-
         $parentRequest = ModelsRequest::findOrFail($id);
-        $childRequest = $parentRequest->requestable;
-        $parentRequest->requestable->update([
-            'destination' => $request->destination,
-            'purpose' => $request->purpose,
-            'departure_date' => $request->departure_date,
-            'return_date' => $request->return_date,
-            'daily_expenses' => $request->daily_expenses,
-            'estimated_cost' => $request->estimated_cost,
-            'mode_of_transport' => $request->mode_of_transport,
-        ]);
 
-        $childRequest->update([
-            'destination' => $request->destination,
-            'purpose' => $request->purpose,
-            'departure_date' => $request->departure_date,
-            'return_date' => $request->return_date,
-            'daily_expenses' => $request->daily_expenses,
-            'estimated_cost' => $request->estimated_cost,
-            'mode_of_transport' => $request->mode_of_transport,
-        ]);
+        DB::transaction(function () use ($request, $parentRequest) {
+            $childRequest = $parentRequest->requestable;
 
-        // ✅ Update the parent request
-        $data = [
-            'status'   => $request->status,
-            'priority' => $request->priority,
-        ];
+            // ✅ Update travel details
+            $childRequest->update([
+                'destination' => $request->destination,
+                'purpose' => $request->purpose,
+                'departure_date' => $request->departure_date,
+                'return_date' => $request->return_date,
+                'daily_expenses' => $request->daily_expenses,
+                'estimated_cost' => $request->estimated_cost,
+                'mode_of_transport' => $request->mode_of_transport,
+            ]);
 
-        if ($request->status === 'submitted') {
-            $data['submitted_at'] = now();
-        }
+            // ✅ Update parent request
+            $data = [
+                'status' => $request->status,
+                'priority' => $request->priority,
+            ];
 
-        $parentRequest->update($data);
+            if ($request->status === 'submitted') {
+                $data['submitted_at'] = now();
+            }
 
-        if ($request->status === 'submitted') {
-            RequestSubmitted::dispatch($parentRequest);
-        }
+            $parentRequest->update($data);
+
+            // 🧠 Main fix: Prevent workflow recreation on resubmission
+            if ($request->status === 'submitted') {
+                // Check if request already has approval steps
+                $existingSteps = $parentRequest->approvalSteps()->count();
+
+                if ($existingSteps === 0) {
+                    // First submission — start new workflow
+                    RequestSubmitted::dispatch($parentRequest);
+                } else {
+                    // Resubmission after review — resume existing step
+                    $reviewStep = $parentRequest->approvalSteps()
+                        ->where('status', 'review')
+                        ->orderBy('step_order')
+                        ->first();
+
+                    if ($reviewStep) {
+                        $reviewStep->update(['status' => 'pending']);
+                        $parentRequest->update(['status' => 'pending approval']);
+
+                        if ($reviewStep->approver) {
+                            $reviewStep->approver->notify(new ApprovalStepAssigned($reviewStep));
+                        }
+                    }
+                }
+            }
+        });
     }
 }
